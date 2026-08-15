@@ -13,12 +13,9 @@ user_preferences = {}
 active_chats = {} 
 waiting_queue = []
 
-# Log aktivitas untuk Admin
-admin_logs = []
-# Menyimpan status admin yang sedang login { user_id: True }
+# Log aktivitas & Arsip untuk Admin
 admin_sessions = {}
-# Menyimpan riwayat file/pesan media untuk admin
-media_archives = []
+media_archives = [] # Menyimpan data pesan untuk dilihat admin: [{type, sender, file_id, text, partner}]
 
 # --- MENU UTAMA ---
 def main_menu_markup(user_id):
@@ -79,14 +76,13 @@ def admin_login(message):
     if pwd == ADMIN_PASSWORD:
         admin_sessions[message.from_user.id] = True
         
-        # Panel Admin Markup
-        markup = types.InlineKeyboardMarkup(row_width=2)
+        markup = types.InlineKeyboardMarkup(row_width=1)
         markup.add(
-            types.InlineKeyboardButton("📊 Statistik & Status", callback_data="admin_stats"),
-            types.InlineKeyboardButton("📂 Arsip Media/Chat", callback_data="admin_media"),
+            types.InlineKeyboardButton("📊 Statistik Bot", callback_data="admin_stats"),
+            types.InlineKeyboardButton("👁️ Lihat Arsip Chat & Media Pengguna", callback_data="admin_view_media"),
             types.InlineKeyboardButton("🚪 Logout Admin", callback_data="admin_logout")
         )
-        bot.reply_to(message, "✅ **Login Admin Berhasil!** Selamat datang di Panel Kontrol.", parse_mode="Markdown", reply_markup=markup)
+        bot.reply_to(message, "✅ **Login Admin Berhasil!** Pilih menu di bawah untuk memantau:", parse_mode="Markdown", reply_markup=markup)
     else:
         bot.reply_to(message, "❌ Password admin salah!")
 
@@ -94,7 +90,7 @@ def admin_login(message):
 def admin_callback(call):
     user_id = call.from_user.id
     if user_id not in admin_sessions:
-        bot.answer_callback_query(call.id, "Sesi admin berakhir atau Anda belum login.")
+        bot.answer_callback_query(call.id, "Sesi admin berakhir.")
         return
 
     if call.data == "admin_stats":
@@ -103,20 +99,28 @@ def admin_callback(call):
             f"• Pengguna Terdaftar: {len(user_preferences)}\n"
             f"• Sesi Chat Aktif: {len(active_chats) // 2} pasang\n"
             f"• Antrean Cari Partner: {len(waiting_queue)} orang\n"
-            f"• Total Log Tercatat: {len(admin_logs)} aktivitas"
+            f"• Total Arsip Pesan Tercatat: {len(media_archives)}"
         )
         bot.edit_message_text(stats_text, chat_id=call.message.chat.id, message_id=call.message.message_id, parse_mode="Markdown", reply_markup=call.message.reply_markup)
     
-    elif call.data == "admin_media":
+    elif call.data == "admin_view_media":
         if not media_archives:
-            bot.answer_callback_query(call.id, "Belum ada arsip media yang tersimpan.")
+            bot.answer_callback_query(call.id, "Belum ada arsip pesan/media.")
             return
         
-        text = "📂 **Arsip Media Terakhir (10 Data):**\n"
-        for item in media_archives[-10:]:
-            text += f"• Pengirim ID `{item['sender']}` kirim `{item['type']}`\n"
-        bot.edit_message_text(text, chat_id=call.message.chat.id, message_id=call.message.message_id, parse_mode="Markdown", reply_markup=call.message.reply_markup)
-
+        bot.send_message(user_id, "📂 **Menampilkan 5 Arsip Pesan Terakhir:**")
+        for item in media_archives[-5:]:
+            sender = item["sender"]
+            m_type = item["type"]
+            if m_type == 'text':
+                bot.send_message(user_id, f"💬 **Teks dari `{sender}`:**\n{item['text']}", parse_mode="Markdown")
+            elif m_type == 'photo':
+                bot.send_photo(user_id, item['file_id'], caption=f"📷 **Foto dari `{sender}`** (Mode: {item['mode']})", parse_mode="Markdown")
+            elif m_type == 'video':
+                bot.send_video(user_id, item['file_id'], caption=f"🎥 **Video dari `{sender}`** (Mode: {item['mode']})", parse_mode="Markdown")
+            else:
+                bot.send_message(user_id, f"📁 Media lain (`{m_type}`) dari `{sender}`")
+                
     elif call.data == "admin_logout":
         del admin_sessions[user_id]
         bot.edit_message_text("🚪 Anda telah keluar dari Panel Admin.", chat_id=call.message.chat.id, message_id=call.message.message_id)
@@ -212,9 +216,8 @@ def media_options_menu(message):
         types.InlineKeyboardButton("⏱️ Video 15 Detik", callback_data="send_v15"),
         types.InlineKeyboardButton("⏱️ Video 30 Detik", callback_data="send_v30")
     )
-    bot.send_message(message.chat.id, "Pilih mode pengiriman media selanjutnya yang akan Anda kirim:", reply_markup=markup)
+    bot.send_message(message.chat.id, "Pilih mode pengiriman media selanjutnya:", reply_markup=markup)
 
-# Menyimpan preferensi mode kirim sementara untuk user
 media_modes = {}
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("send_"))
@@ -223,11 +226,11 @@ def set_media_mode(call):
     media_modes[user_id] = call.data
     mode_names = {
         "send_normal": "Normal",
-        "send_once": "Sekali Lihat (View Once)",
+        "send_once": "Sekali Lihat (View Once / Spoiler)",
         "send_v15": "Video Durasi 15 Detik",
         "send_v30": "Video Durasi 30 Detik"
     }
-    bot.answer_callback_query(call.id, f"Mode diatur ke: {mode_names.get(call.data, 'Normal')}")
+    bot.answer_callback_query(call.id, f"Mode diatur ke: {mode_names.get(call.data)}")
     bot.send_message(user_id, f"✅ Mode aktif: **{mode_names.get(call.data)}**.\nSilakan kirim foto atau video Anda sekarang!", parse_mode="Markdown")
 
 # --- KELUAR / STOP ---
@@ -267,20 +270,33 @@ def relay_message(message):
         if message.text and (message.text.startswith("⚙️ Gender:") or message.text in ["🔍 Cari Partner", "📷 Kirim Foto/Media", "❌ Keluar Chat (/stop)", "❌ Batalkan Pencarian", "/start", "/stop", "/search"]):
             return
 
-        # Rekam ke arsip admin
-        media_archives.append({"sender": user_id, "type": message.content_type})
+        mode = media_modes.get(user_id, "send_normal")
+
+        # Catat arsip untuk admin
+        media_archives.append({
+            "sender": user_id, 
+            "type": message.content_type,
+            "text": message.text if message.content_type == 'text' else (message.caption or ""),
+            "file_id": message.photo[-1].file_id if message.content_type == 'photo' else (message.video.file_id if message.content_type == 'video' else None),
+            "mode": mode
+        })
 
         try:
-            mode = media_modes.get(user_id, "send_normal")
-
             if message.content_type == 'photo':
                 file_id = message.photo[-1].file_id
                 caption = message.caption or ""
+                
                 if mode == "send_once":
-                    bot.send_photo(partner_id, file_id, caption=f"[Sekali Lihat] {caption}", has_spoiler=True)
+                    bot.send_photo(
+                        partner_id, 
+                        file_id, 
+                        caption=f"👁️ [Sekali Lihat] {caption}".strip(), 
+                        has_spoiler=True
+                    )
                 else:
                     bot.send_photo(partner_id, file_id, caption=caption)
-                media_modes[user_id] = "send_normal" # Reset ke normal
+                
+                media_modes[user_id] = "send_normal"
 
             elif message.content_type == 'video':
                 file_id = message.video.file_id
@@ -293,11 +309,17 @@ def relay_message(message):
                     duration = 30
 
                 is_spoiler = True if mode == "send_once" else False
-                bot.send_video(partner_id, file_id, caption=caption, duration=duration, has_spoiler=is_spoiler)
+                
+                bot.send_video(
+                    partner_id, 
+                    file_id, 
+                    caption=caption, 
+                    duration=duration, 
+                    has_spoiler=is_spoiler
+                )
                 media_modes[user_id] = "send_normal"
 
             else:
-                # Untuk teks, stiker, dokumen, voice note, dll
                 bot.copy_message(chat_id=partner_id, from_chat_id=user_id, message_id=message.message_id)
 
         except Exception as e:
@@ -307,5 +329,5 @@ def relay_message(message):
 
 # --- MENJALANKAN BOT ---
 if __name__ == '__main__':
-    print("Bot berjalan dengan fitur Media Options & Admin Panel...")
+    print("Bot berjalan dengan fitur Media Options & Admin Full Inspection...")
     bot.infinity_polling()
