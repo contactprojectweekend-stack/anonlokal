@@ -6,6 +6,10 @@ from telebot import types
 
 # ================= CONFIGURATION =================
 TOKEN = os.environ.get('8986282615:AAE9zWcjlamwpfx_JXfQr3kP0aETqcuQHp4')       # Diambil otomatis dari Railway Environment Variables
+print(f"DEBUG TOKEN: {TOKEN}")
+if not TOKEN:
+    raise ValueError("TOKEN KOSONG! Railway gagal membaca variabel BOT_TOKEN.")
+    
 ADMIN_PASSWORD = "Indonesi4"               # Password untuk login admin
 # =================================================
 
