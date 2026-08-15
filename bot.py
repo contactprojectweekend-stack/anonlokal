@@ -13,9 +13,9 @@ user_preferences = {}
 active_chats = {} 
 waiting_queue = []
 
-# Log aktivitas & Arsip untuk Admin
+# Arsip untuk Admin
 admin_sessions = {}
-media_archives = [] # Menyimpan data pesan untuk dilihat admin: [{type, sender, file_id, text, partner}]
+media_archives = [] # Menyimpan data pesan untuk dilihat admin
 
 # --- MENU UTAMA ---
 def main_menu_markup(user_id):
@@ -55,7 +55,7 @@ def send_welcome(message):
         "👋 Selamat datang di **Anonymous Random Chat Bot**!\n\n"
         "✨ Fitur:\n"
         "• Filter gender partner\n"
-        "• Kirim foto/video (Normal, Sekali Lihat, Durasi 15/30 Detik)\n\n"
+        "• Kirim pesan teks, foto, dan video secara anonim\n\n"
         "Tekan tombol di bawah untuk mulai!"
     )
     bot.send_message(message.chat.id, welcome_text, parse_mode="Markdown", reply_markup=main_menu_markup(user_id))
@@ -112,14 +112,18 @@ def admin_callback(call):
         for item in media_archives[-5:]:
             sender = item["sender"]
             m_type = item["type"]
-            if m_type == 'text':
-                bot.send_message(user_id, f"💬 **Teks dari `{sender}`:**\n{item['text']}", parse_mode="Markdown")
-            elif m_type == 'photo':
-                bot.send_photo(user_id, item['file_id'], caption=f"📷 **Foto dari `{sender}`** (Mode: {item['mode']})", parse_mode="Markdown")
-            elif m_type == 'video':
-                bot.send_video(user_id, item['file_id'], caption=f"🎥 **Video dari `{sender}`** (Mode: {item['mode']})", parse_mode="Markdown")
-            else:
-                bot.send_message(user_id, f"📁 Media lain (`{m_type}`) dari `{sender}`")
+            
+            try:
+                if m_type == 'text':
+                    bot.send_message(user_id, f"💬 **Teks dari `{sender}`:**\n{item['text']}", parse_mode="Markdown")
+                elif m_type == 'photo':
+                    bot.send_photo(user_id, item['file_id'], caption=f"📷 **Foto dari `{sender}`**", parse_mode="Markdown")
+                elif m_type == 'video':
+                    bot.send_video(user_id, item['file_id'], caption=f"🎥 **Video dari `{sender}`**", parse_mode="Markdown")
+                else:
+                    bot.send_message(user_id, f"📁 Media lain (`{m_type}`) dari `{sender}`")
+            except Exception as e:
+                bot.send_message(user_id, f"⚠️ Gagal memuat file arsip dari `{sender}` (File mungkin sudah kedaluwarsa).")
                 
     elif call.data == "admin_logout":
         del admin_sessions[user_id]
@@ -204,34 +208,12 @@ def search_partner(message):
         stop_markup.add(types.KeyboardButton("❌ Batalkan Pencarian"))
         bot.send_message(user_id, "🔍 Sedang mencari partner...", reply_markup=stop_markup)
 
-# --- MENU KIRIM MEDIA ---
+# --- TOMBOL KIRIM MEDIA (PEMBERITAHUAN INSTRUKSI) ---
 @bot.message_handler(func=lambda message: message.text == "📷 Kirim Foto/Media")
 def media_options_menu(message):
     if message.from_user.id not in active_chats:
         return
-    markup = types.InlineKeyboardMarkup(row_width=2)
-    markup.add(
-        types.InlineKeyboardButton("📤 Kirim Normal", callback_data="send_normal"),
-        types.InlineKeyboardButton("👁️ Sekali Lihat", callback_data="send_once"),
-        types.InlineKeyboardButton("⏱️ Video 15 Detik", callback_data="send_v15"),
-        types.InlineKeyboardButton("⏱️ Video 30 Detik", callback_data="send_v30")
-    )
-    bot.send_message(message.chat.id, "Pilih mode pengiriman media selanjutnya:", reply_markup=markup)
-
-media_modes = {}
-
-@bot.callback_query_handler(func=lambda call: call.data.startswith("send_"))
-def set_media_mode(call):
-    user_id = call.from_user.id
-    media_modes[user_id] = call.data
-    mode_names = {
-        "send_normal": "Normal",
-        "send_once": "Sekali Lihat (View Once / Spoiler)",
-        "send_v15": "Video Durasi 15 Detik",
-        "send_v30": "Video Durasi 30 Detik"
-    }
-    bot.answer_callback_query(call.id, f"Mode diatur ke: {mode_names.get(call.data)}")
-    bot.send_message(user_id, f"✅ Mode aktif: **{mode_names.get(call.data)}**.\nSilakan kirim foto atau video Anda sekarang!", parse_mode="Markdown")
+    bot.send_message(message.chat.id, "📤 Silakan langsung kirim foto atau video Anda melalui lampiran chat Telegram secara normal.")
 
 # --- KELUAR / STOP ---
 @bot.message_handler(func=lambda message: message.text in ["❌ Keluar Chat (/stop)", "❌ Batalkan Pencarian"] or message.text == "/stop")
@@ -270,58 +252,26 @@ def relay_message(message):
         if message.text and (message.text.startswith("⚙️ Gender:") or message.text in ["🔍 Cari Partner", "📷 Kirim Foto/Media", "❌ Keluar Chat (/stop)", "❌ Batalkan Pencarian", "/start", "/stop", "/search"]):
             return
 
-        mode = media_modes.get(user_id, "send_normal")
+        # Ekstraksi file_id yang aman untuk diarsipkan admin (mendukung Mobile & Desktop)
+        file_id = None
+        if message.content_type == 'photo':
+            file_id = message.photo[-1].file_id
+        elif message.content_type == 'video':
+            file_id = message.video.file_id
+        elif message.content_type == 'document':
+            file_id = message.document.file_id
 
         # Catat arsip untuk admin
         media_archives.append({
             "sender": user_id, 
             "type": message.content_type,
             "text": message.text if message.content_type == 'text' else (message.caption or ""),
-            "file_id": message.photo[-1].file_id if message.content_type == 'photo' else (message.video.file_id if message.content_type == 'video' else None),
-            "mode": mode
+            "file_id": file_id
         })
 
         try:
-            if message.content_type == 'photo':
-                file_id = message.photo[-1].file_id
-                caption = message.caption or ""
-                
-                if mode == "send_once":
-                    bot.send_photo(
-                        partner_id, 
-                        file_id, 
-                        caption=f"👁️ [Sekali Lihat] {caption}".strip(), 
-                        has_spoiler=True
-                    )
-                else:
-                    bot.send_photo(partner_id, file_id, caption=caption)
-                
-                media_modes[user_id] = "send_normal"
-
-            elif message.content_type == 'video':
-                file_id = message.video.file_id
-                caption = message.caption or ""
-                duration = message.video.duration
-                
-                if mode == "send_v15":
-                    duration = 15
-                elif mode == "send_v30":
-                    duration = 30
-
-                is_spoiler = True if mode == "send_once" else False
-                
-                bot.send_video(
-                    partner_id, 
-                    file_id, 
-                    caption=caption, 
-                    duration=duration, 
-                    has_spoiler=is_spoiler
-                )
-                media_modes[user_id] = "send_normal"
-
-            else:
-                bot.copy_message(chat_id=partner_id, from_chat_id=user_id, message_id=message.message_id)
-
+            # Meneruskan pesan secara normal ke partner
+            bot.copy_message(chat_id=partner_id, from_chat_id=user_id, message_id=message.message_id)
         except Exception as e:
             bot.send_message(user_id, "⚠️ Gagal mengirim media ke partner.")
     else:
@@ -329,5 +279,5 @@ def relay_message(message):
 
 # --- MENJALANKAN BOT ---
 if __name__ == '__main__':
-    print("Bot berjalan dengan fitur Media Options & Admin Full Inspection...")
+    print("Bot berjalan normal dengan arsip media admin yang diperbaiki...")
     bot.infinity_polling()
