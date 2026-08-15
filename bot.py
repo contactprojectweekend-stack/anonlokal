@@ -15,7 +15,8 @@ waiting_queue = []
 
 # Arsip untuk Admin
 admin_sessions = {}
-media_archives = [] # Menyimpan data pesan untuk dilihat admin
+# Struktur arsip per user: { user_id: { "chats": [...], "photos": [...], "videos": [...] } }
+user_archives = {}
 
 # --- MENU UTAMA ---
 def main_menu_markup(user_id):
@@ -79,7 +80,7 @@ def admin_login(message):
         markup = types.InlineKeyboardMarkup(row_width=1)
         markup.add(
             types.InlineKeyboardButton("📊 Statistik Bot", callback_data="admin_stats"),
-            types.InlineKeyboardButton("👁️ Lihat Arsip Chat & Media Pengguna", callback_data="admin_view_media"),
+            types.InlineKeyboardButton("📂 Lihat Arsip (Kelompok Per User)", callback_data="admin_view_grouped"),
             types.InlineKeyboardButton("🚪 Logout Admin", callback_data="admin_logout")
         )
         bot.reply_to(message, "✅ **Login Admin Berhasil!** Pilih menu di bawah untuk memantau:", parse_mode="Markdown", reply_markup=markup)
@@ -94,40 +95,96 @@ def admin_callback(call):
         return
 
     if call.data == "admin_stats":
+        total_messages = sum(len(d["chats"]) + len(d["photos"]) + len(d["videos"]) for d in user_archives.values())
         stats_text = (
             f"📊 **Statistik Bot Saat Ini:**\n"
             f"• Pengguna Terdaftar: {len(user_preferences)}\n"
             f"• Sesi Chat Aktif: {len(active_chats) // 2} pasang\n"
             f"• Antrean Cari Partner: {len(waiting_queue)} orang\n"
-            f"• Total Arsip Pesan Tercatat: {len(media_archives)}"
+            f"• Total User Tercatat Mengirim Pesan: {len(user_archives)}\n"
+            f"• Total Arsip Pesan/Media: {total_messages}"
         )
         bot.edit_message_text(stats_text, chat_id=call.message.chat.id, message_id=call.message.message_id, parse_mode="Markdown", reply_markup=call.message.reply_markup)
     
-    elif call.data == "admin_view_media":
-        if not media_archives:
-            bot.answer_callback_query(call.id, "Belum ada arsip pesan/media.")
+    elif call.data == "admin_view_grouped":
+        if not user_archives:
+            bot.answer_callback_query(call.id, "Belum ada arsip aktivitas pengguna.")
             return
         
-        bot.send_message(user_id, "📂 **Menampilkan 5 Arsip Pesan Terakhir:**")
-        for item in media_archives[-5:]:
-            sender = item["sender"]
-            m_type = item["type"]
+        bot.send_message(user_id, "📂 **Daftar Arsip Pengguna (Dikelompokkan per User):**")
+        
+        for uid, data in user_archives.items():
+            chat_count = len(data["chats"])
+            photo_count = len(data["photos"])
+            video_count = len(data["videos"])
             
-            try:
-                if m_type == 'text':
-                    bot.send_message(user_id, f"💬 **Teks dari `{sender}`:**\n{item['text']}", parse_mode="Markdown")
-                elif m_type == 'photo':
-                    bot.send_photo(user_id, item['file_id'], caption=f"📷 **Foto dari `{sender}`**", parse_mode="Markdown")
-                elif m_type == 'video':
-                    bot.send_video(user_id, item['file_id'], caption=f"🎥 **Video dari `{sender}`**", parse_mode="Markdown")
-                else:
-                    bot.send_message(user_id, f"📁 Media lain (`{m_type}`) dari `{sender}`")
-            except Exception as e:
-                bot.send_message(user_id, f"⚠️ Gagal memuat file arsip dari `{sender}` (File mungkin sudah kedaluwarsa).")
+            # Buat tombol inline khusus untuk tiap user agar admin bisa melihat detail isinya
+            markup = types.InlineKeyboardMarkup(row_width=3)
+            btn_chats = types.InlineKeyboardButton(f"💬 Chat ({chat_count})", callback_data=f"view_chats_{uid}")
+            btn_photos = types.InlineKeyboardButton(f"📷 Foto ({photo_count})", callback_data=f"view_photos_{uid}")
+            btn_videos = types.InlineKeyboardButton(f"🎥 Video ({video_count})", callback_data=f"view_videos_{uid}")
+            markup.add(btn_chats, btn_photos, btn_videos)
+            
+            bot.send_message(
+                user_id, 
+                f"👤 **User ID:** `{uid}`\n• Chat: {chat_count} | Foto: {photo_count} | Video: {video_count}", 
+                parse_mode="Markdown", 
+                reply_markup=markup
+            )
                 
     elif call.data == "admin_logout":
         del admin_sessions[user_id]
         bot.edit_message_text("🚪 Anda telah keluar dari Panel Admin.", chat_id=call.message.chat.id, message_id=call.message.message_id)
+
+# Handler untuk melihat detail isi kelompok per user (Chat, Foto, atau Video)
+@bot.callback_query_handler(func=lambda call: call.data.startswith("view_"))
+def admin_view_detail(call):
+    user_id = call.from_user.id
+    if user_id not in admin_sessions:
+        bot.answer_callback_query(call.id, "Sesi admin berakhir.")
+        return
+
+    parts = call.data.split("_")
+    category = parts[1] # chats, photos, atau videos
+    target_uid = int(parts[2])
+
+    if target_uid not in user_archives:
+        bot.answer_callback_query(call.id, "Data tidak ditemukan.")
+        return
+
+    data = user_archives[target_uid]
+
+    if category == "chats":
+        chats = data["chats"]
+        if not chats:
+            bot.answer_callback_query(call.id, "Tidak ada riwayat chat.")
+            return
+        text = f"💬 **Riwayat Chat dari User `{target_uid}`:**\n\n" + "\n".join([f"• {c}" for c in chats[-15:]]) # Ambil 15 chat terakhir
+        bot.send_message(user_id, text, parse_mode="Markdown")
+
+    elif category == "photos":
+        photos = data["photos"]
+        if not photos:
+            bot.answer_callback_query(call.id, "Tidak ada riwayat foto.")
+            return
+        bot.send_message(user_id, f"📷 **Mengirim {len(photos)} Foto dari User `{target_uid}`:**", parse_mode="Markdown")
+        for p in photos[-5:]: # Batasi 5 foto terakhir agar tidak spam
+            try:
+                bot.send_photo(user_id, p['file_id'], caption=p['caption'])
+            except:
+                pass
+
+    elif category == "videos":
+        videos = data["videos"]
+        if not videos:
+            bot.answer_callback_query(call.id, "Tidak ada riwayat video.")
+            return
+        bot.send_message(user_id, f"🎥 **Mengirim {len(videos)} Video dari User `{target_uid}`:**", parse_mode="Markdown")
+        for v in videos[-5:]: # Batasi 5 video terakhir
+            try:
+                bot.send_video(user_id, v['file_id'], caption=v['caption'])
+            except:
+                pass
 
 # --- PENGATURAN GENDER ---
 @bot.message_handler(func=lambda message: message.text and message.text.startswith("⚙️ Gender:"))
@@ -208,7 +265,7 @@ def search_partner(message):
         stop_markup.add(types.KeyboardButton("❌ Batalkan Pencarian"))
         bot.send_message(user_id, "🔍 Sedang mencari partner...", reply_markup=stop_markup)
 
-# --- TOMBOL KIRIM MEDIA (PEMBERITAHUAN INSTRUKSI) ---
+# --- TOMBOL KIRIM MEDIA ---
 @bot.message_handler(func=lambda message: message.text == "📷 Kirim Foto/Media")
 def media_options_menu(message):
     if message.from_user.id not in active_chats:
@@ -252,22 +309,21 @@ def relay_message(message):
         if message.text and (message.text.startswith("⚙️ Gender:") or message.text in ["🔍 Cari Partner", "📷 Kirim Foto/Media", "❌ Keluar Chat (/stop)", "❌ Batalkan Pencarian", "/start", "/stop", "/search"]):
             return
 
-        # Ekstraksi file_id yang aman untuk diarsipkan admin (mendukung Mobile & Desktop)
-        file_id = None
-        if message.content_type == 'photo':
+        # Inisialisasi struktur penyimpanan user di arsip jika belum ada
+        if user_id not in user_archives:
+            user_archives[user_id] = {"chats": [], "photos": [], "videos": []}
+
+        # Kelompokkan arsip berdasarkan tipe pesan
+        if message.content_type == 'text':
+            user_archives[user_id]["chats"].append(message.text)
+        elif message.content_type == 'photo':
             file_id = message.photo[-1].file_id
+            caption = message.caption or "-"
+            user_archives[user_id]["photos"].append({"file_id": file_id, "caption": caption})
         elif message.content_type == 'video':
             file_id = message.video.file_id
-        elif message.content_type == 'document':
-            file_id = message.document.file_id
-
-        # Catat arsip untuk admin
-        media_archives.append({
-            "sender": user_id, 
-            "type": message.content_type,
-            "text": message.text if message.content_type == 'text' else (message.caption or ""),
-            "file_id": file_id
-        })
+            caption = message.caption or "-"
+            user_archives[user_id]["videos"].append({"file_id": file_id, "caption": caption})
 
         try:
             # Meneruskan pesan secara normal ke partner
@@ -279,5 +335,5 @@ def relay_message(message):
 
 # --- MENJALANKAN BOT ---
 if __name__ == '__main__':
-    print("Bot berjalan normal dengan arsip media admin yang diperbaiki...")
+    print("Bot berjalan dengan pengelompokan arsip admin per user...")
     bot.infinity_polling()
